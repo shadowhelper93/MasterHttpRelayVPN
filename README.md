@@ -3,6 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg)]()
 [![Python](https://img.shields.io/badge/python-3.8%2B-blue.svg)](https://www.python.org/downloads/)
+[![Release](https://img.shields.io/github/v/release/shadowhelper93/MasterHttpRelayVPN)](https://github.com/shadowhelper93/MasterHttpRelayVPN/releases)
 
 **Language**: **English** | [فارسی](README.fa.md)
 
@@ -10,24 +11,36 @@ A sophisticated domain fronting VPN proxy with a beautiful desktop GUI that bypa
 
 ---
 
-## 📦 Releases
+## 📦 Latest Release: v1.2.0
 
-### Latest Release: v1.0.0
-- **macOS Application**: [MasterHttpRelayVPN.dmg](MasterHttpRelayVPN.dmg)
-- **Release Date**: April 2026
-- **Features**:
-  - ✅ PyQt6 modern GUI interface
-  - ✅ Domain fronting via Google infrastructure
-  - ✅ HTTP/HTTPS and SOCKS5 proxy support
-  - ✅ Google Apps Script relay integration
-  - ✅ One-click CA certificate installation
-  - ✅ Real-time connection monitoring
-  - ✅ Multi-platform support (macOS, Windows, Linux)
+**🎉 [Download Latest Release](https://github.com/shadowhelper93/MasterHttpRelayVPN/releases/latest)**
 
-**Download & Install**:
-- **macOS**: Download `MasterHttpRelayVPN.dmg`, mount and drag to Applications
-- **Windows**: Run `run_windows.bat` after installing Python dependencies
-- **Linux**: Run `./run.command` or `python3 app.py`
+### Available Downloads:
+
+#### macOS
+- 📥 **[MasterHttpRelayVPN-mac.dmg](https://github.com/shadowhelper93/MasterHttpRelayVPN/releases/download/v1.2.0/MasterHttpRelayVPN-mac.dmg)**
+- Requirements: macOS 10.13 or later
+- Installation: Download, mount DMG, drag app to Applications folder
+
+#### Windows
+- 📥 **[MasterHttpRelayVPN-setup.exe](https://github.com/shadowhelper93/MasterHttpRelayVPN/releases/download/v1.2.0/MasterHttpRelayVPN-setup.exe)**
+- Requirements: Windows 10 or later
+- Installation: Download and run the installer
+
+#### Linux
+- 📥 **Run from source**: Clone the repository and follow installation instructions below
+
+### Release Features:
+- ✅ PyQt6 modern GUI interface
+- ✅ Domain fronting via Google infrastructure
+- ✅ HTTP/HTTPS and SOCKS5 proxy support
+- ✅ Google Apps Script relay integration
+- ✅ One-click CA certificate installation
+- ✅ Real-time connection monitoring
+- ✅ Multi-platform support (macOS, Windows, Linux)
+- ✅ Automated builds via GitHub Actions
+
+**📋 [View All Releases](https://github.com/shadowhelper93/MasterHttpRelayVPN/releases)**
 
 ---
 

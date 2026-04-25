@@ -5,6 +5,7 @@
 [![مجوز](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![پلتفرم](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg)]()
 [![پایتون](https://img.shields.io/badge/python-3.8%2B-blue.svg)](https://www.python.org/downloads/)
+[![نسخه](https://img.shields.io/github/v/release/shadowhelper93/MasterHttpRelayVPN)](https://github.com/shadowhelper93/MasterHttpRelayVPN/releases)
 
 **زبان**: [English](README.md) | **فارسی**
 
@@ -12,26 +13,36 @@
 
 ---
 
-## 📦 نسخه‌های منتشر شده
+## 📦 آخرین نسخه: v1.2.0
 
-### آخرین نسخه: v1.0.0
+**🎉 [دانلود آخرین نسخه](https://github.com/shadowhelper93/MasterHttpRelayVPN/releases/latest)**
 
-- **اپلیکیشن macOS**: [MasterHttpRelayVPN.dmg](MasterHttpRelayVPN.dmg)
-- **تاریخ انتشار**: آوریل ۲۰۲۶
-- **قابلیت‌ها**:
-  - ✅ رابط کاربری مدرن PyQt6
-  - ✅ Domain Fronting از طریق زیرساخت گوگل
-  - ✅ پشتیبانی از پروکسی HTTP/HTTPS و SOCKS5
-  - ✅ یکپارچه‌سازی با Google Apps Script
-  - ✅ نصب خودکار گواهینامه CA
-  - ✅ مانیتورینگ زنده اتصال
-  - ✅ پشتیبانی چند پلتفرمی (macOS، Windows، Linux)
+### دانلودهای موجود:
 
-**دانلود و نصب**:
+#### macOS
+- 📥 **[MasterHttpRelayVPN-mac.dmg](https://github.com/shadowhelper93/MasterHttpRelayVPN/releases/download/v1.2.0/MasterHttpRelayVPN-mac.dmg)**
+- نیازمندی‌ها: macOS 10.13 یا بالاتر
+- نصب: فایل DMG را دانلود کرده، مانت کنید و اپلیکیشن را به پوشه Applications بکشید
 
-- **macOS**: فایل `MasterHttpRelayVPN.dmg` را دانلود کرده، مانت کنید و به پوشه Applications بکشید
-- **Windows**: پس از نصب وابستگی‌های پایتون، فایل `run_windows.bat` را اجرا کنید
-- **Linux**: فایل `./run.command` یا `python3 app.py` را اجرا کنید
+#### Windows
+- 📥 **[MasterHttpRelayVPN-setup.exe](https://github.com/shadowhelper93/MasterHttpRelayVPN/releases/download/v1.2.0/MasterHttpRelayVPN-setup.exe)**
+- نیازمندی‌ها: Windows 10 یا بالاتر
+- نصب: فایل نصب را دانلود کرده و اجرا کنید
+
+#### Linux
+- 📥 **اجرا از سورس**: مخزن را کلون کرده و دستورالعمل‌های نصب زیر را دنبال کنید
+
+### ویژگی‌های نسخه:
+- ✅ رابط کاربری مدرن PyQt6
+- ✅ Domain Fronting از طریق زیرساخت گوگل
+- ✅ پشتیبانی از پروکسی HTTP/HTTPS و SOCKS5
+- ✅ یکپارچه‌سازی با Google Apps Script
+- ✅ نصب خودکار گواهینامه CA
+- ✅ مانیتورینگ زنده اتصال
+- ✅ پشتیبانی چند پلتفرمی (macOS، Windows، Linux)
+- ✅ ساخت خودکار از طریق GitHub Actions
+
+**📋 [مشاهده تمام نسخه‌ها](https://github.com/shadowhelper93/MasterHttpRelayVPN/releases)**
 
 ---
 
