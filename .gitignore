@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+venv/
+
+# PyInstaller build outputs
+build/
+dist/
+*.spec
+
+# macOS
+.DS_Store
+*.iconset/
+
+# DMG (built by CI, not committed)
+*.dmg
+*.dmg.zip
+
+# App-generated
+proxy_core/ca/
+proxy_core/__pycache__/
+relay_config.json
+relayhttpvpn.log
+icon.icns

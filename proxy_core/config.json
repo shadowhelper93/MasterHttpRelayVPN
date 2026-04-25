@@ -1,0 +1,13 @@
+{
+	"mode": "apps_script",
+	"google_ip": "216.239.38.120",
+	"front_domain": "www.google.com",
+	"script_id": "AKfycbwuFrSC46qP0YLfyA0vD6wZqejs9RPN4r7Lt2OWd8STwZCLO9oF2L8gfuKrBMkN258F",
+	"auth_key": "9fdb88830d8c35ddd731c782139759deb87dab7c17cc96bd7448f92ee6817834",
+	"listen_host": "127.0.0.1",
+	"listen_port": 8085,
+	"socks5_port": 8086,
+	"log_level": "INFO",
+	"verify_ssl": true,
+	"hosts": {}
+}

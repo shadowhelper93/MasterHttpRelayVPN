@@ -1,0 +1,207 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - "v*"          # triggers on git tag like v1.0.0
+  workflow_dispatch:  # allows manual run from GitHub Actions tab
+
+jobs:
+  # ── macOS DMG ──────────────────────────────────────────────────────────────
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          pip install pyinstaller PyQt6>=6.6.0 cryptography>=41.0.0 h2>=4.1.0 pillow
+
+      - name: Install create-dmg
+        run: brew install create-dmg
+
+      - name: Generate icon
+        run: |
+          mkdir -p icon.iconset
+          python3 - <<'EOF'
+          from PIL import Image, ImageDraw
+          sizes = [16,32,64,128,256,512,1024]
+          def make_icon(size):
+              img = Image.new("RGBA", (size, size), (0,0,0,0))
+              d = ImageDraw.Draw(img)
+              pad = int(size * 0.06); r = int(size * 0.22)
+              d.rounded_rectangle([pad, pad, size-pad, size-pad], radius=r, fill=(15,23,42,255))
+              sw = size*0.58; sh = size*0.68; sx=(size-sw)/2; sy=size*0.14
+              pts=[(sx,sy+sh*0.28),(sx,sy+sh*0.52),(size/2,sy+sh),(sx+sw,sy+sh*0.52),(sx+sw,sy+sh*0.28),(size/2,sy)]
+              d.polygon(pts, fill=(79,142,247,255))
+              ip=size*0.08
+              ipts=[(sx+ip,sy+sh*0.28+ip*0.5),(sx+ip,sy+sh*0.50),(size/2,sy+sh-ip),(sx+sw-ip,sy+sh*0.50),(sx+sw-ip,sy+sh*0.28+ip*0.5),(size/2,sy+ip)]
+              d.polygon(ipts, fill=(34,197,94,220))
+              return img
+          for sz in sizes:
+              make_icon(sz).save(f"icon.iconset/icon_{sz}x{sz}.png")
+              if sz <= 512: make_icon(sz*2).save(f"icon.iconset/icon_{sz}x{sz}@2x.png")
+          EOF
+          iconutil -c icns icon.iconset -o icon.icns
+
+      - name: Build .app
+        run: |
+          pyinstaller --windowed --name "MasterHttpRelayVPN" \
+            --icon icon.icns \
+            --add-data "proxy_core:proxy_core" \
+            --hidden-import cryptography \
+            --hidden-import h2 --hidden-import hpack --hidden-import hyperframe \
+            --noconfirm app.py
+
+      - name: Build DMG
+        run: |
+          create-dmg \
+            --volname "MasterHttpRelayVPN" \
+            --volicon icon.icns \
+            --window-pos 200 120 --window-size 600 400 \
+            --icon-size 100 \
+            --icon "MasterHttpRelayVPN.app" 160 180 \
+            --hide-extension "MasterHttpRelayVPN.app" \
+            --app-drop-link 430 180 \
+            "MasterHttpRelayVPN-mac.dmg" \
+            "dist/MasterHttpRelayVPN.app"
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MasterHttpRelayVPN-mac
+          path: MasterHttpRelayVPN-mac.dmg
+
+  # ── Windows EXE + Installer ────────────────────────────────────────────────
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install pyinstaller "PyQt6>=6.6.0" "cryptography>=41.0.0" "h2>=4.1.0" pillow
+
+      - name: Generate icon (Windows .ico)
+        shell: python
+        run: |
+          from PIL import Image, ImageDraw
+          import os
+          os.makedirs("icon.iconset", exist_ok=True)
+          sizes = [16,32,48,64,128,256]
+          frames = []
+          def make_icon(size):
+              img = Image.new("RGBA", (size, size), (0,0,0,0))
+              d = ImageDraw.Draw(img)
+              pad = int(size * 0.06); r = int(size * 0.22)
+              d.rounded_rectangle([pad, pad, size-pad, size-pad], radius=r, fill=(15,23,42,255))
+              sw = size*0.58; sh = size*0.68; sx=(size-sw)/2; sy=size*0.14
+              pts=[(sx,sy+sh*0.28),(sx,sy+sh*0.52),(size/2,sy+sh),(sx+sw,sy+sh*0.52),(sx+sw,sy+sh*0.28),(size/2,sy)]
+              d.polygon(pts, fill=(79,142,247,255))
+              ip=size*0.08
+              ipts=[(sx+ip,sy+sh*0.28+ip*0.5),(sx+ip,sy+sh*0.50),(size/2,sy+sh-ip),(sx+sw-ip,sy+sh*0.50),(sx+sw-ip,sy+sh*0.28+ip*0.5),(size/2,sy+ip)]
+              d.polygon(ipts, fill=(34,197,94,220))
+              return img
+          frames = [make_icon(s) for s in sizes]
+          frames[0].save("icon.ico", format="ICO", sizes=[(s,s) for s in sizes], append_images=frames[1:])
+          print("icon.ico created")
+
+      - name: Build Windows EXE
+        run: |
+          pyinstaller --windowed --name "MasterHttpRelayVPN" `
+            --icon icon.ico `
+            --add-data "proxy_core;proxy_core" `
+            --hidden-import cryptography `
+            --hidden-import h2 --hidden-import hpack --hidden-import hyperframe `
+            --noconfirm app.py
+
+      - name: Install NSIS (for installer)
+        run: choco install nsis --no-progress -y
+
+      - name: Create NSIS installer script
+        shell: python
+        run: |
+          nsis = r"""
+          !define APP_NAME "MasterHttpRelayVPN"
+          !define APP_VERSION "1.0.0"
+          !define APP_PUBLISHER "MasterHttpRelayVPN"
+          !define APP_EXE "MasterHttpRelayVPN.exe"
+
+          Name "${APP_NAME}"
+          OutFile "MasterHttpRelayVPN-setup.exe"
+          InstallDir "$PROGRAMFILES64\${APP_NAME}"
+          InstallDirRegKey HKCU "Software\${APP_NAME}" ""
+          RequestExecutionLevel admin
+          SetCompressor lzma
+
+          Page directory
+          Page instfiles
+          UninstPage uninstConfirm
+          UninstPage instfiles
+
+          Section "Install"
+            SetOutPath "$INSTDIR"
+            File /r "dist\MasterHttpRelayVPN\*.*"
+            WriteUninstaller "$INSTDIR\Uninstall.exe"
+            CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+            CreateDirectory "$SMPROGRAMS\${APP_NAME}"
+            CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+            CreateShortcut "$SMPROGRAMS\${APP_NAME}\Uninstall.lnk" "$INSTDIR\Uninstall.exe"
+            WriteRegStr HKCU "Software\${APP_NAME}" "" "$INSTDIR"
+          SectionEnd
+
+          Section "Uninstall"
+            RMDir /r "$INSTDIR"
+            Delete "$DESKTOP\${APP_NAME}.lnk"
+            RMDir /r "$SMPROGRAMS\${APP_NAME}"
+            DeleteRegKey HKCU "Software\${APP_NAME}"
+          SectionEnd
+          """
+          with open("installer.nsi", "w") as f:
+              f.write(nsis)
+          print("installer.nsi created")
+
+      - name: Build NSIS installer
+        run: |
+          & "C:\Program Files (x86)\NSIS\makensis.exe" installer.nsi
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MasterHttpRelayVPN-windows
+          path: MasterHttpRelayVPN-setup.exe
+
+  # ── Create GitHub Release ──────────────────────────────────────────────────
+  release:
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+    steps:
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: MasterHttpRelayVPN-mac
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: MasterHttpRelayVPN-windows
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            MasterHttpRelayVPN-mac.dmg
+            MasterHttpRelayVPN-setup.exe
+          generate_release_notes: true
