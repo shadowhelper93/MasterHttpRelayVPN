@@ -381,7 +381,7 @@ class ConfigPage(QWidget):
         toggle.clicked.connect(self._toggle_key)
         kr.addWidget(toggle)
         gen = make_btn("⚡ Generate", ACCENT, ACCENT_DARK, "#fff", height=42)
-        gen.setFixedWidth(110)
+        gen.setFixedWidth(140)
         gen.clicked.connect(self._generate_key)
         kr.addWidget(gen)
         cl1.addWidget(key_row)
@@ -701,6 +701,7 @@ class ControlPage(QWidget):
         self.cfg = cfg
         self._worker = None
         self._proxy_thread = None
+        self._auto_proxy = False
         self.setStyleSheet("background:transparent;")
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 24)
@@ -746,7 +747,7 @@ class ControlPage(QWidget):
         self._bin_path.setPlaceholderText("Path to goose-client binary…")
         brl2.addWidget(self._bin_path)
         browse = make_btn("📂 Browse", BG_CARD, BORDER, TEXT_MAIN, height=38)
-        browse.setFixedWidth(100)
+        browse.setFixedWidth(130)
         browse.clicked.connect(self._browse_binary)
         brl2.addWidget(browse)
         bin_layout.addWidget(bin_row)
@@ -769,6 +770,11 @@ class ControlPage(QWidget):
         self.stop_btn.clicked.connect(self.stop_proxy)
         brl.addWidget(self.stop_btn)
         root.addWidget(br)
+
+        self._auto_proxy_cb = QCheckBox("Automatically set macOS system SOCKS5 proxy when client starts/stops")
+        self._auto_proxy_cb.setChecked(False)
+        self._auto_proxy_cb.toggled.connect(lambda v: setattr(self, '_auto_proxy', v))
+        root.addWidget(self._auto_proxy_cb)
 
         root.addWidget(make_sep())
 
@@ -819,7 +825,8 @@ class ControlPage(QWidget):
         self._worker.start()
         self._set_running(True)
         self.log_message.emit("[App] goose-client started", "SUCCESS")
-        self._apply_system_proxy(True)
+        if self._auto_proxy:
+            self._apply_system_proxy(True)
 
     def stop_proxy(self):
         if self._worker:
@@ -828,14 +835,16 @@ class ControlPage(QWidget):
             self._worker = None
         self._set_running(False)
         self.log_message.emit("[App] goose-client stopped.", "WARNING")
-        self._apply_system_proxy(False)
+        if self._auto_proxy:
+            self._apply_system_proxy(False)
 
     def _on_proc_done(self):
         if self._worker is not None:
             self._worker = None
             self._set_running(False)
             self.log_message.emit("[App] goose-client process exited.", "WARNING")
-            self._apply_system_proxy(False)
+            if self._auto_proxy:
+                self._apply_system_proxy(False)
 
     def _apply_system_proxy(self, enable):
         h  = self.cfg.get("socks_host", "127.0.0.1")
@@ -881,11 +890,11 @@ class LogsPage(QWidget):
         tbl.setContentsMargins(0,0,0,0)
         tbl.setSpacing(8)
         clear = make_btn("🗑  Clear", BG_CARD, BORDER, TEXT_MAIN, height=34)
-        clear.setFixedWidth(90)
+        clear.setFixedWidth(120)
         clear.clicked.connect(self.clear)
         tbl.addWidget(clear)
         save = make_btn("💾  Save", BG_CARD, BORDER, TEXT_MAIN, height=34)
-        save.setFixedWidth(90)
+        save.setFixedWidth(120)
         save.clicked.connect(self.save_logs)
         tbl.addWidget(save)
         tbl.addStretch()
