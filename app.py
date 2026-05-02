@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """
-RelayHttpVPN — macOS Desktop App
-A polished PyQt6 GUI wrapper around the MasterHttpRelayVPN proxy core.
+GooseRelayVPN — Desktop GUI
+A polished PyQt6 GUI wrapper around the GooseRelayVPN goose-client binary.
 """
 
-import asyncio
 import json
-import logging
 import os
 import secrets
 import subprocess
@@ -16,15 +14,17 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt6.QtGui import QFont, QColor, QTextCursor
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QPushButton, QLineEdit, QTextEdit, QComboBox,
+    QLabel, QPushButton, QLineEdit, QTextEdit,
     QScrollArea, QFrame, QCheckBox, QStackedWidget, QFileDialog,
     QMessageBox,
 )
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
-APP_DIR  = os.path.dirname(os.path.abspath(__file__))
-CORE_DIR = os.path.join(APP_DIR, "proxy_core")
-CONFIG   = os.path.join(APP_DIR, "relay_config.json")
+APP_DIR   = os.path.dirname(os.path.abspath(__file__))
+BIN_DIR   = os.path.join(APP_DIR, "bin")
+CONFIG    = os.path.join(APP_DIR, "relay_config.json")
+CLIENT_CONFIG = os.path.join(APP_DIR, "client_config.json")
+GOOSE_CLIENT  = os.path.join(BIN_DIR, "goose-client")
 
 # ── Palette ────────────────────────────────────────────────────────────────────
 ACCENT       = "#4F8EF7"
@@ -113,23 +113,21 @@ QTextEdit {{
 
 # ── Config helpers ─────────────────────────────────────────────────────────────
 DEFAULT_CONFIG = {
-    "mode":         "apps_script",
-    "google_ip":    "216.239.38.120",
-    "front_domain": "www.google.com",
-    "script_id":    "",
-    "auth_key":     "",
-    "listen_host":  "127.0.0.1",
-    "listen_port":  8085,
-    "socks5_port":  8086,
-    "log_level":    "INFO",
-    "verify_ssl":   True,
-    "hosts":        {},
+    "socks_host":     "127.0.0.1",
+    "socks_port":     1080,
+    "google_host":    "216.239.38.120",
+    "sni":            ["www.google.com", "mail.google.com", "accounts.google.com"],
+    "script_keys":    [],
+    "tunnel_key":     "",
+    "socks_user":     "",
+    "socks_pass":     "",
+    "debug_timing":   False,
 }
 
 def load_config():
-    if os.path.exists(CONFIG):
+    if os.path.exists(CLIENT_CONFIG):
         try:
-            with open(CONFIG) as f:
+            with open(CLIENT_CONFIG) as f:
                 data = json.load(f)
             merged = DEFAULT_CONFIG.copy()
             merged.update(data)
@@ -139,8 +137,12 @@ def load_config():
     return DEFAULT_CONFIG.copy()
 
 def save_config(cfg):
+    # Write the client_config.json that goose-client reads directly
+    with open(CLIENT_CONFIG, "w") as f:
+        json.dump(cfg, f, indent=2)
+    # Also persist UI state to relay_config.json
     with open(CONFIG, "w") as f:
-        json.dump(cfg, f, indent="\t")
+        json.dump(cfg, f, indent=2)
 
 # ── Widget factories ───────────────────────────────────────────────────────────
 def make_btn(text, color=None, hover=None, text_color=TEXT_MAIN, bold=False, height=40):
@@ -198,170 +200,60 @@ def make_field_label(text, tip=""):
         lbl.setToolTip(tip)
     return lbl
 
-# ── Signal-based logging handler ──────────────────────────────────────────────
-class _SignalLogHandler(logging.Handler):
-    """Routes Python logging records to a Qt signal (text, tag)."""
-
-    def __init__(self, signal):
-        super().__init__()
-        self._sig = signal
-        self.setFormatter(logging.Formatter(
-            "%(asctime)s [%(name)-12s] %(levelname)-7s %(message)s",
-            datefmt="%H:%M:%S",
-        ))
-
-    def emit(self, record):
-        try:
-            msg = self.format(record)
-            lvl = record.levelname
-            tag = lvl if lvl in ("DEBUG", "INFO", "WARNING", "ERROR") else "INFO"
-            self._sig.emit(msg, tag)
-        except Exception:
-            pass
-
-
-# ── In-process proxy worker ────────────────────────────────────────────────────
-class ProxyWorker(QThread):
-    """Runs ProxyServer inside this process on a private asyncio event loop."""
+# ── GooseClient subprocess worker ─────────────────────────────────────────────
+class GooseClientWorker(QThread):
+    """Runs goose-client as a subprocess, streaming its stdout/stderr to Qt."""
     line_ready = pyqtSignal(str, str)   # text, tag
     done       = pyqtSignal()
 
-    def __init__(self, cfg):
+    def __init__(self, config_path, binary_path):
         super().__init__()
-        self._cfg  = dict(cfg)
-        self._loop = None
+        self._config_path = config_path
+        self._binary_path = binary_path
+        self._proc = None
 
     def run(self):
-        # Make sure proxy_core modules are importable
-        if CORE_DIR not in sys.path:
-            sys.path.insert(0, CORE_DIR)
-
-        handler  = _SignalLogHandler(self.line_ready)
-        root_log = logging.getLogger()
-        old_lvl  = root_log.level
-        root_log.setLevel(logging.DEBUG)
-        root_log.addHandler(handler)
-
+        if not os.path.exists(self._binary_path):
+            self.line_ready.emit(
+                f"[App] goose-client binary not found at: {self._binary_path}\n"
+                "      Download it from https://github.com/Kianmhz/GooseRelayVPN/releases\n"
+                "      and place it in the bin/ folder next to this app.",
+                "ERROR",
+            )
+            self.done.emit()
+            return
         try:
-            from proxy_server import ProxyServer  # noqa: PLC0415
-            self._loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(self._loop)
-            try:
-                self._loop.run_until_complete(ProxyServer(self._cfg).start())
-            except Exception as exc:
-                self.line_ready.emit(f"[Proxy] Fatal: {exc}", "ERROR")
-            finally:
-                # Cancel all pending tasks so asyncio doesn't warn about them
-                try:
-                    pending = asyncio.all_tasks(self._loop)
-                    if pending:
-                        for t in pending:
-                            t.cancel()
-                        self._loop.run_until_complete(
-                            asyncio.gather(*pending, return_exceptions=True)
-                        )
-                except Exception:
-                    pass
-                try:
-                    self._loop.close()
-                except Exception:
-                    pass
-                self._loop = None
-        except ImportError as exc:
-            self.line_ready.emit(f"[App] Import error: {exc}", "ERROR")
+            self._proc = subprocess.Popen(
+                [self._binary_path, "-config", self._config_path],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, bufsize=1,
+            )
+            for line in self._proc.stdout:
+                line = line.rstrip()
+                tag = "INFO"
+                if "ERROR" in line or "error" in line:
+                    tag = "ERROR"
+                elif "WARN" in line or "warn" in line:
+                    tag = "WARNING"
+                elif "ready" in line or "starting" in line or "OK" in line:
+                    tag = "SUCCESS"
+                elif "DEBUG" in line or "debug" in line:
+                    tag = "DEBUG"
+                self.line_ready.emit(line, tag)
+            self._proc.wait()
+        except Exception as exc:
+            self.line_ready.emit(f"[App] Fatal: {exc}", "ERROR")
         finally:
-            root_log.removeHandler(handler)
-            root_log.setLevel(old_lvl)
+            self._proc = None
             self.done.emit()
 
     def stop(self):
-        loop = self._loop
-        if loop and loop.is_running():
-            loop.call_soon_threadsafe(loop.stop)
-
-# ── Cert installer thread ─────────────────────────────────────────────────────
-class CertInstallThread(QThread):
-    result = pyqtSignal(bool, str)  # success, message
-
-    def __init__(self, cert_path):
-        super().__init__()
-        self._cert_path = cert_path
-
-    def run(self):
-        import platform
-        import plistlib
-        import tempfile
-        import uuid
-        cert = self._cert_path
-        if not os.path.exists(cert):
-            self.result.emit(False,
-                "ca.crt not found. Start the proxy once first so it is generated, then try again.")
-            return
-        system = platform.system()
-        try:
-            if system == "Darwin":
-                # macOS 12+ blocks `security add-trusted-cert` from non-GUI privileged contexts.
-                # The macOS-blessed approach is a .mobileconfig configuration profile —
-                # macOS opens it via System Settings which handles the trust UI natively.
-                from cryptography import x509
-                from cryptography.hazmat.primitives.serialization import Encoding
-                with open(cert, "rb") as f:
-                    cert_pem = f.read()
-                cert_obj = x509.load_pem_x509_certificate(cert_pem)
-                cert_der = cert_obj.public_bytes(Encoding.DER)
-                profile_uuid = str(uuid.uuid4()).upper()
-                cert_uuid = str(uuid.uuid4()).upper()
-                profile = {
-                    "PayloadContent": [{
-                        "PayloadCertificateFileName": "MasterHttpRelayVPN-CA.crt",
-                        "PayloadContent": cert_der,
-                        "PayloadDescription": "MasterHttpRelayVPN CA Root Certificate",
-                        "PayloadDisplayName": "MasterHttpRelayVPN CA",
-                        "PayloadIdentifier": f"com.masterhttprelayvpn.ca.{cert_uuid}",
-                        "PayloadOrganization": "MasterHttpRelayVPN",
-                        "PayloadType": "com.apple.security.root",
-                        "PayloadUUID": cert_uuid,
-                        "PayloadVersion": 1,
-                    }],
-                    "PayloadDescription": "Installs the MasterHttpRelayVPN MITM CA certificate",
-                    "PayloadDisplayName": "MasterHttpRelayVPN CA",
-                    "PayloadIdentifier": f"com.masterhttprelayvpn.profile.{profile_uuid}",
-                    "PayloadOrganization": "MasterHttpRelayVPN",
-                    "PayloadRemovalDisallowed": False,
-                    "PayloadType": "Configuration",
-                    "PayloadUUID": profile_uuid,
-                    "PayloadVersion": 1,
-                }
-                profile_data = plistlib.dumps(profile)
-                with tempfile.NamedTemporaryFile(
-                    suffix=".mobileconfig", delete=False, dir=os.path.expanduser("~")
-                ) as tmp:
-                    tmp.write(profile_data)
-                    tmp_path = tmp.name
-                r = subprocess.run(["open", tmp_path], capture_output=True, text=True)
-                if r.returncode == 0:
-                    self.result.emit(True,
-                        "Profile installer launched!\n\n"
-                        "• macOS 13/14/15 (Ventura/Sonoma/Sequoia):\n"
-                        "  System Settings → Privacy & Security → Profiles → Install\n\n"
-                        "• macOS 12 (Monterey):\n"
-                        "  System Preferences → Profiles → Install\n\n"
-                        "Then fully quit and relaunch Chrome/Brave/Safari.")
-                else:
-                    self.result.emit(False, r.stderr.strip() or "Failed to open profile installer.")
-            elif system == "Windows":
-                r = subprocess.run(
-                    ["certutil", "-addstore", "-user", "Root", cert],
-                    capture_output=True, text=True,
-                )
-                if r.returncode == 0:
-                    self.result.emit(True, "Certificate installed in Windows user Trusted Root store.")
-                else:
-                    self.result.emit(False, r.stderr.strip() or "certutil failed.")
-            else:
-                self.result.emit(False, f"Unsupported OS: {system}. Install ca.crt manually.")
-        except Exception as exc:
-            self.result.emit(False, str(exc))
+        if self._proc and self._proc.poll() is None:
+            self._proc.terminate()
+            try:
+                self._proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
 
 
 def _get_network_services():
@@ -407,15 +299,10 @@ class SystemProxyThread(QThread):
         for svc in services:
             try:
                 if self._enable:
-                    subprocess.run(["networksetup", "-setwebproxy", svc, self._host, str(self._port)], capture_output=True)
-                    subprocess.run(["networksetup", "-setsecurewebproxy", svc, self._host, str(self._port)], capture_output=True)
+                    # GooseRelayVPN is SOCKS5 only — no HTTP/S MITM
                     subprocess.run(["networksetup", "-setsocksfirewallproxy", svc, self._host, str(self._socks5_port)], capture_output=True)
-                    subprocess.run(["networksetup", "-setwebproxystate", svc, "on"], capture_output=True)
-                    subprocess.run(["networksetup", "-setsecurewebproxystate", svc, "on"], capture_output=True)
                     subprocess.run(["networksetup", "-setsocksfirewallproxystate", svc, "on"], capture_output=True)
                 else:
-                    subprocess.run(["networksetup", "-setwebproxystate", svc, "off"], capture_output=True)
-                    subprocess.run(["networksetup", "-setsecurewebproxystate", svc, "off"], capture_output=True)
                     subprocess.run(["networksetup", "-setsocksfirewallproxystate", svc, "off"], capture_output=True)
                 applied.append(svc)
             except Exception:
@@ -460,34 +347,33 @@ class ConfigPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 24)
         root.setSpacing(0)
-        root.addWidget(make_heading("Configuration", "Connect to your Google Apps Script relay"))
+        root.addWidget(make_heading("Configuration", "Configure your GooseRelayVPN client"))
 
-        card = make_card()
-        cl = QVBoxLayout(card)
-        cl.setContentsMargins(24, 20, 24, 20)
-        cl.setSpacing(12)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("background:transparent;")
+        container = QWidget()
+        container.setStyleSheet("background:transparent;")
+        cl_outer = QVBoxLayout(container)
+        cl_outer.setContentsMargins(0, 0, 12, 0)
+        cl_outer.setSpacing(14)
 
-        # Script ID
-        cl.addWidget(make_field_label("Deployment ID  (script_id)",
-            "The Deployment ID shown after deploying Apps Script as a Web App"))
-        self.script_id = QLineEdit(cfg.get("script_id", ""))
-        self.script_id.setPlaceholderText("AKfycb…")
-        self.script_id.setFixedHeight(42)
-        cl.addWidget(self.script_id)
+        # ── Tunnel Key ────────────────────────────────────────────────────────
+        card1 = make_card()
+        cl1 = QVBoxLayout(card1)
+        cl1.setContentsMargins(24, 20, 24, 20)
+        cl1.setSpacing(12)
 
-        # Auth Key
-        cl.addWidget(make_field_label("Auth Key  (auth_key)",
-            "The secret you set as AUTH_KEY inside Code.gs — keep this private"))
-        key_row = QWidget()
-        key_row.setStyleSheet("background:transparent;")
-        kr = QHBoxLayout(key_row)
-        kr.setContentsMargins(0,0,0,0)
-        kr.setSpacing(8)
-        self.auth_key = QLineEdit(cfg.get("auth_key", ""))
-        self.auth_key.setPlaceholderText("your-secret-key")
-        self.auth_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.auth_key.setFixedHeight(42)
-        kr.addWidget(self.auth_key)
+        cl1.addWidget(make_field_label("Tunnel Key  (tunnel_key)",
+            "64-char hex AES-256 key. Must match the server exactly. Never share this."))
+        key_row = QWidget(); key_row.setStyleSheet("background:transparent;")
+        kr = QHBoxLayout(key_row); kr.setContentsMargins(0,0,0,0); kr.setSpacing(8)
+        self.tunnel_key = QLineEdit(cfg.get("tunnel_key", ""))
+        self.tunnel_key.setPlaceholderText("64-character hex string…")
+        self.tunnel_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.tunnel_key.setFixedHeight(42)
+        kr.addWidget(self.tunnel_key)
         toggle = make_btn("👁", BG_CARD, BORDER, TEXT_MAIN, height=42)
         toggle.setFixedWidth(42)
         toggle.setToolTip("Show / hide key")
@@ -497,58 +383,143 @@ class ConfigPage(QWidget):
         gen.setFixedWidth(110)
         gen.clicked.connect(self._generate_key)
         kr.addWidget(gen)
-        cl.addWidget(key_row)
+        cl1.addWidget(key_row)
 
-        cl.addWidget(make_sep())
+        cl1.addWidget(make_sep())
 
-        adv = QLabel("Advanced Settings")
+        # ── Script Keys (Deployment IDs) ──────────────────────────────────────
+        cl1.addWidget(make_field_label("Deployment IDs  (script_keys)",
+            "Google Apps Script Deployment IDs, one per line. Add 3–4 for best performance."))
+        existing_keys = cfg.get("script_keys", [])
+        self.script_keys = QTextEdit()
+        self.script_keys.setPlainText("\n".join(existing_keys))
+        self.script_keys.setPlaceholderText("AKfycb…\nAKfycb…  (one per line)")
+        self.script_keys.setFixedHeight(100)
+        self.script_keys.setStyleSheet(f"""
+            QTextEdit {{
+                background: {BG_INPUT};
+                color: {TEXT_MAIN};
+                border: 1.5px solid {BORDER};
+                border-radius: 8px;
+                padding: 8px 12px;
+                font-size: 13px;
+                font-family: 'SF Mono', 'Menlo', monospace;
+            }}
+            QTextEdit:focus {{ border-color: {ACCENT}; }}
+        """)
+        cl1.addWidget(self.script_keys)
+        cl_outer.addWidget(card1)
+
+        # ── Network Settings ──────────────────────────────────────────────────
+        card2 = make_card()
+        cl2 = QVBoxLayout(card2)
+        cl2.setContentsMargins(24, 20, 24, 20)
+        cl2.setSpacing(12)
+
+        adv = QLabel("Network Settings")
         adv.setStyleSheet(f"color:{TEXT_DIM}; font-size:13px; font-weight:600; background:transparent;")
-        cl.addWidget(adv)
+        cl2.addWidget(adv)
 
-        adv_row = QWidget()
-        adv_row.setStyleSheet("background:transparent;")
-        ar = QHBoxLayout(adv_row)
-        ar.setContentsMargins(0,0,0,0)
-        ar.setSpacing(12)
+        adv_row = QWidget(); adv_row.setStyleSheet("background:transparent;")
+        ar = QHBoxLayout(adv_row); ar.setContentsMargins(0,0,0,0); ar.setSpacing(12)
 
         def adv_col(label_text, widget):
-            col = QWidget()
-            col.setStyleSheet("background:transparent;")
-            cv = QVBoxLayout(col)
-            cv.setContentsMargins(0,0,0,0)
-            cv.setSpacing(4)
+            col = QWidget(); col.setStyleSheet("background:transparent;")
+            cv = QVBoxLayout(col); cv.setContentsMargins(0,0,0,0); cv.setSpacing(4)
             cv.addWidget(make_field_label(label_text))
             cv.addWidget(widget)
             return col
 
-        self.host = QLineEdit(cfg.get("listen_host", "127.0.0.1"))
-        self.host.setFixedHeight(38)
-        ar.addWidget(adv_col("Listen Host", self.host))
+        self.socks_host = QLineEdit(cfg.get("socks_host", "127.0.0.1"))
+        self.socks_host.setFixedHeight(38)
+        ar.addWidget(adv_col("SOCKS5 Host", self.socks_host))
 
-        self.port = QLineEdit(str(cfg.get("listen_port", 8085)))
-        self.port.setFixedHeight(38)
-        self.port.setFixedWidth(90)
-        ar.addWidget(adv_col("HTTP/S Port", self.port))
+        self.socks_port = QLineEdit(str(cfg.get("socks_port", 1080)))
+        self.socks_port.setFixedHeight(38)
+        self.socks_port.setFixedWidth(90)
+        ar.addWidget(adv_col("SOCKS5 Port", self.socks_port))
 
-        self.socks5_port = QLineEdit(str(cfg.get("socks5_port", 8086)))
-        self.socks5_port.setFixedHeight(38)
-        self.socks5_port.setFixedWidth(90)
-        ar.addWidget(adv_col("SOCKS5 Port", self.socks5_port))
-
-        self.log_level = QComboBox()
-        self.log_level.addItems(["DEBUG", "INFO", "WARNING", "ERROR"])
-        self.log_level.setCurrentText(cfg.get("log_level", "INFO"))
-        self.log_level.setFixedHeight(38)
-        ar.addWidget(adv_col("Log Level", self.log_level))
+        self.google_host = QLineEdit(cfg.get("google_host", "216.239.38.120"))
+        self.google_host.setFixedHeight(38)
+        ar.addWidget(adv_col("Google Host", self.google_host))
         ar.addStretch()
-        cl.addWidget(adv_row)
+        cl2.addWidget(adv_row)
 
-        self.verify_ssl = QCheckBox("Verify SSL certificates")
-        self.verify_ssl.setChecked(cfg.get("verify_ssl", True))
-        cl.addWidget(self.verify_ssl)
+        cl2.addWidget(make_sep())
 
-        root.addWidget(card)
-        root.addSpacing(14)
+        cl2.addWidget(make_field_label("SNI Hosts",
+            "SNI names for domain-fronting. One per line or a single value."))
+        sni_val = cfg.get("sni", ["www.google.com"])
+        if isinstance(sni_val, list):
+            sni_text = "\n".join(sni_val)
+        else:
+            sni_text = sni_val
+        self.sni = QTextEdit()
+        self.sni.setPlainText(sni_text)
+        self.sni.setFixedHeight(72)
+        self.sni.setStyleSheet(f"""
+            QTextEdit {{
+                background: {BG_INPUT};
+                color: {TEXT_MAIN};
+                border: 1.5px solid {BORDER};
+                border-radius: 8px;
+                padding: 8px 12px;
+                font-size: 13px;
+                font-family: 'SF Mono', 'Menlo', monospace;
+            }}
+            QTextEdit:focus {{ border-color: {ACCENT}; }}
+        """)
+        cl2.addWidget(self.sni)
+        cl_outer.addWidget(card2)
+
+        # ── Optional / Advanced ───────────────────────────────────────────────
+        card3 = make_card()
+        cl3 = QVBoxLayout(card3)
+        cl3.setContentsMargins(24, 20, 24, 20)
+        cl3.setSpacing(12)
+
+        opt = QLabel("Optional Settings")
+        opt.setStyleSheet(f"color:{TEXT_DIM}; font-size:13px; font-weight:600; background:transparent;")
+        cl3.addWidget(opt)
+
+        opt_row = QWidget(); opt_row.setStyleSheet("background:transparent;")
+        or_ = QHBoxLayout(opt_row); or_.setContentsMargins(0,0,0,0); or_.setSpacing(12)
+
+        self.socks_user = QLineEdit(cfg.get("socks_user", ""))
+        self.socks_user.setPlaceholderText("(optional)")
+        self.socks_user.setFixedHeight(38)
+        or_.addWidget(adv_col("SOCKS5 Username", self.socks_user))
+
+        self.socks_pass = QLineEdit(cfg.get("socks_pass", ""))
+        self.socks_pass.setPlaceholderText("(optional)")
+        self.socks_pass.setEchoMode(QLineEdit.EchoMode.Password)
+        self.socks_pass.setFixedHeight(38)
+        or_.addWidget(adv_col("SOCKS5 Password", self.socks_pass))
+        or_.addStretch()
+        cl3.addWidget(opt_row)
+
+        cl3.addWidget(make_field_label("Upstream Proxy  (upstream_proxy)",
+            "Optional SOCKS5 proxy to route VPS outbound dials through, e.g. socks5://127.0.0.1:40000"))
+        # NOTE: upstream_proxy is a server-side setting — we display it here for reference
+        # so users can copy it into their server_config.json
+        upstream_info = QLabel(
+            "This is a server-side setting.\n"
+            "Set it in your server_config.json on the VPS, not here.\n"
+            "Example value: socks5://127.0.0.1:40000 (Cloudflare WARP)"
+        )
+        upstream_info.setStyleSheet(f"color:{TEXT_DIM}; font-size:12px; font-family:'SF Mono','Menlo',monospace; background:transparent;")
+        upstream_info.setWordWrap(True)
+        cl3.addWidget(upstream_info)
+
+        self.debug_timing = QCheckBox("Enable debug_timing  (logs per-session DNS and TCP dial latency)")
+        self.debug_timing.setChecked(cfg.get("debug_timing", False))
+        cl3.addWidget(self.debug_timing)
+
+        cl_outer.addWidget(card3)
+        cl_outer.addStretch()
+        scroll.setWidget(container)
+        root.addWidget(scroll)
+        root.addSpacing(10)
 
         self.save_btn = make_btn("💾  Save Configuration", ACCENT, ACCENT_DARK, "#fff", bold=True, height=46)
         self.save_btn.clicked.connect(self._save)
@@ -557,50 +528,59 @@ class ConfigPage(QWidget):
         self.status_lbl = QLabel("")
         self.status_lbl.setStyleSheet(f"color:{GREEN}; font-size:12px; padding-top:6px; background:transparent;")
         root.addWidget(self.status_lbl)
-        root.addStretch()
 
     def _toggle_key(self):
         m = QLineEdit.EchoMode
-        self.auth_key.setEchoMode(m.Normal if self.auth_key.echoMode() == m.Password else m.Password)
+        self.tunnel_key.setEchoMode(m.Normal if self.tunnel_key.echoMode() == m.Password else m.Password)
 
     def _generate_key(self):
-        self.auth_key.setText(secrets.token_hex(32))
-        self.auth_key.setEchoMode(QLineEdit.EchoMode.Normal)
-        self._flash("✅  Key generated — save config, then copy it into Code.gs as AUTH_KEY", GREEN)
+        import subprocess as _sp
+        try:
+            key = _sp.check_output(["openssl", "rand", "-hex", "32"], text=True).strip()
+        except Exception:
+            key = secrets.token_hex(32)
+        self.tunnel_key.setText(key)
+        self.tunnel_key.setEchoMode(QLineEdit.EchoMode.Normal)
+        self._flash("✅  Key generated — copy this exact value into your server_config.json tunnel_key too", GREEN)
 
     def _save(self):
-        sid   = self.script_id.text().strip()
-        key   = self.auth_key.text().strip()
-        port  = self.port.text().strip()
-        sport = self.socks5_port.text().strip()
+        key = self.tunnel_key.text().strip()
+        raw_keys = [k.strip() for k in self.script_keys.toPlainText().splitlines() if k.strip()]
+        port_text = self.socks_port.text().strip()
         errors = []
-        if not sid:
-            errors.append("• Deployment ID is required.")
         if not key:
-            errors.append("• Auth Key is required.")
-        elif len(key) < 16:
-            errors.append("• Auth Key should be at least 16 characters.")
-        if not port.isdigit() or not (1 <= int(port) <= 65535):
-            errors.append("• HTTP/S Port must be 1–65535.")
-        if not sport.isdigit() or not (1 <= int(sport) <= 65535):
+            errors.append("• Tunnel Key is required.")
+        elif len(key) != 64:
+            errors.append("• Tunnel Key must be exactly 64 hex characters (use the Generate button).")
+        if not raw_keys:
+            errors.append("• At least one Deployment ID is required.")
+        if not port_text.isdigit() or not (1 <= int(port_text) <= 65535):
             errors.append("• SOCKS5 Port must be 1–65535.")
         if errors:
             QMessageBox.critical(self, "Validation Error", "\n".join(errors))
             return
+
+        sni_lines = [s.strip() for s in self.sni.toPlainText().splitlines() if s.strip()]
+        sni_val = sni_lines if len(sni_lines) > 1 else (sni_lines[0] if sni_lines else "www.google.com")
+
         self.cfg.update({
-            "mode": "apps_script", "script_id": sid, "auth_key": key,
-            "listen_host": self.host.text().strip() or "127.0.0.1",
-            "listen_port": int(port), "socks5_port": int(sport),
-            "log_level": self.log_level.currentText(),
-            "verify_ssl": self.verify_ssl.isChecked(),
+            "tunnel_key":   key,
+            "script_keys":  raw_keys,
+            "socks_host":   self.socks_host.text().strip() or "127.0.0.1",
+            "socks_port":   int(port_text),
+            "google_host":  self.google_host.text().strip() or "216.239.38.120",
+            "sni":          sni_val,
+            "socks_user":   self.socks_user.text().strip(),
+            "socks_pass":   self.socks_pass.text().strip(),
+            "debug_timing": self.debug_timing.isChecked(),
         })
         save_config(self.cfg)
-        self._flash("✅  Configuration saved", GREEN)
+        self._flash("✅  Configuration saved — client_config.json updated", GREEN)
 
     def _flash(self, msg, color):
         self.status_lbl.setText(msg)
         self.status_lbl.setStyleSheet(f"color:{color}; font-size:12px; padding-top:6px; background:transparent;")
-        QTimer.singleShot(5000, lambda: self.status_lbl.setText(""))
+        QTimer.singleShot(6000, lambda: self.status_lbl.setText(""))
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Guide Page
@@ -612,7 +592,7 @@ class GuidePage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 24)
         root.setSpacing(12)
-        root.addWidget(make_heading("Setup Guide", "Deploy your Google Apps Script relay in minutes"))
+        root.addWidget(make_heading("Setup Guide", "Get GooseRelayVPN running in minutes"))
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -626,24 +606,65 @@ class GuidePage(QWidget):
         vbox.setSpacing(10)
 
         steps = [
-            ("1  Open Google Apps Script",
-             "Go to https://script.google.com and sign in with your Google account.", None),
-            ("2  Create a New Project",
-             "Click + New project in the top-left corner.", None),
-            ("3  Paste the relay code",
-             "Delete all default code in the editor.\nOpen proxy_core/Code.gs from this app folder and paste its entire contents.", None),
-            ("4  Set your AUTH_KEY  ⚠️  CRITICAL",
-             'Near the top of Code.gs you will see:\n\n    const AUTH_KEY = "CHANGE_ME_TO_A_STRONG_SECRET";\n\nReplace the placeholder with a strong unique secret. NEVER share it.\nThis key prevents others from using your relay.\n\nTip: use the ⚡ Generate button on the Configuration page.', AMBER),
-            ("5  Deploy as a Web App",
-             "Click Deploy → New deployment.\n    Type: Web app\n    Execute as: Me\n    Who has access: Anyone\n\nAdd a description and click Deploy.", None),
-            ("6  Copy the Deployment ID",
-             "After deploying, copy the Deployment ID (starts with AKfycb…).\nThis is your script_id.", None),
+            ("1  Get a VPS",
+             "You need a Linux VPS with a public IP — any $4/month provider works.\n"
+             "The exit server (goose-server) runs there and dials the real internet.", None),
+            ("2  Download the goose-client binary  ⬇",
+             "Go to: https://github.com/Kianmhz/GooseRelayVPN/releases\n\n"
+             "Download the binary for your OS:\n"
+             "  • macOS (M1/M2/M3):  GooseRelayVPN-client-vX.Y.Z-darwin-arm64.tar.gz\n"
+             "  • macOS (Intel):      GooseRelayVPN-client-vX.Y.Z-darwin-amd64.tar.gz\n"
+             "  • Linux:              GooseRelayVPN-client-vX.Y.Z-linux-amd64.tar.gz\n"
+             "  • Windows:            GooseRelayVPN-client-vX.Y.Z-windows-amd64.zip\n\n"
+             "Extract and place the goose-client binary into the bin/ folder next to this app.", None),
+            ("3  Deploy goose-server on your VPS",
+             "SSH into your VPS, download and run the server binary:\n\n"
+             "  wget https://github.com/Kianmhz/GooseRelayVPN/releases/latest/download/\\\n"
+             "       GooseRelayVPN-server-vX.Y.Z-linux-amd64.tar.gz\n"
+             "  tar -xzf GooseRelayVPN-server-vX.Y.Z-linux-amd64.tar.gz\n\n"
+             "Open port 8443:  sudo ufw allow 8443/tcp\n"
+             "Verify:  curl http://YOUR.VPS.IP:8443/healthz  → should return HTTP 200", None),
+            ("4  Generate a secret tunnel key  ⚠️  CRITICAL",
+             "Run this once on any machine:\n\n"
+             "    openssl rand -hex 32\n\n"
+             "Or use the ⚡ Generate button on the Configuration page.\n\n"
+             "Copy the 64-character output. You will paste the SAME value into:\n"
+             "  • This app → Configuration → Tunnel Key\n"
+             "  • Your VPS → server_config.json → tunnel_key\n\n"
+             "Anyone with this key can use your tunnel — keep it secret.", AMBER),
+            ("5  Configure the server (on your VPS)",
+             "Create /root/server_config.json:\n\n"
+             '  {\n    "server_host": "0.0.0.0",\n    "server_port": 8443,\n'
+             '    "tunnel_key":  "PASTE_YOUR_64_CHAR_KEY"\n  }\n\n'
+             "Start it:  ./goose-server -config server_config.json\n"
+             "For auto-start on reboot see the systemd section in the full README.", None),
+            ("6  Set up Google Apps Script",
+             "1. Go to https://script.google.com and sign in.\n"
+             "2. Click New project. Delete the default code.\n"
+             "3. Paste the code from apps_script/Code.gs in the GooseRelayVPN repo.\n"
+             "4. Change this line to your VPS IP:\n"
+             "       const VPS_URL = 'http://YOUR.VPS.IP:8443/tunnel';\n"
+             "5. Click Deploy → New deployment → Web app\n"
+             "   Execute as: Me  |  Who has access: Anyone\n"
+             "6. Copy the Deployment ID (starts with AKfycb…).", None),
             ("7  Enter credentials in this app",
-             "Go to Configuration page:\n    • Paste Deployment ID into Deployment ID field\n    • Paste your AUTH_KEY secret into Auth Key field\n    • Click Save Configuration", None),
-            ("8  Install the CA Certificate",
-             "Go to Proxy Control and click Install CA Certificate.\nThis lets browsers trust HTTPS interception (requires sudo).", None),
-            ("9  Start the proxy & configure your browser",
-             "Click Start Proxy, then set your browser or macOS system to:\n\n    HTTP / HTTPS Proxy:  127.0.0.1 : 8085\n    SOCKS5 Proxy:        127.0.0.1 : 8085\n\nBoth HTTP and SOCKS5 work on the same port.", None),
+             "Go to Configuration page:\n"
+             "  • Paste the 64-char tunnel key into Tunnel Key\n"
+             "  • Paste the Deployment ID(s) into Deployment IDs (one per line)\n"
+             "  • Click Save Configuration", None),
+            ("8  Start the client & configure your browser",
+             "Click Start on the Control page.\n\n"
+             "Set your browser to use SOCKS5 proxy:\n"
+             "  Host: 127.0.0.1    Port: 1080  (or your custom socks_port)\n\n"
+             "Firefox: Settings → Network Settings → Manual → SOCKS5\n"
+             "         ☑ Proxy DNS when using SOCKS v5\n"
+             "Chrome/Edge: use FoxyProxy or SwitchyOmega extension\n"
+             "macOS system-wide: System Settings → Network → (adapter) → Details → Proxies", None),
+            ("9  Increase capacity (optional)",
+             "Deploy Code.gs on 2–3 more Google accounts and add all Deployment IDs\n"
+             "to the list on the Configuration page.\n\n"
+             "Each ID adds ~20,000 requests/day quota and 3 concurrent poll workers.\n"
+             "Recommended: 3–4 IDs total. More is not always better.", None),
         ]
 
         for title, body, accent in steps:
@@ -664,9 +685,9 @@ class GuidePage(QWidget):
         scroll.setWidget(container)
         root.addWidget(scroll)
 
-        reveal = make_btn("📂  Show proxy_core/Code.gs in Finder", BG_CARD, BORDER, TEXT_MAIN, height=40)
-        reveal.clicked.connect(lambda: subprocess.run(["open", "-R", os.path.join(CORE_DIR, "Code.gs")]))
-        root.addWidget(reveal)
+        releases_btn = make_btn("🌐  Open GooseRelayVPN Releases", ACCENT, ACCENT_DARK, "#fff", height=40)
+        releases_btn.clicked.connect(lambda: subprocess.run(["open", "https://github.com/Kianmhz/GooseRelayVPN/releases"]))
+        root.addWidget(releases_btn)
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Control Page
@@ -678,13 +699,12 @@ class ControlPage(QWidget):
         super().__init__()
         self.cfg = cfg
         self._worker = None
-        self._cert_thread = None
         self._proxy_thread = None
         self.setStyleSheet("background:transparent;")
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 24)
         root.setSpacing(14)
-        root.addWidget(make_heading("Proxy Control", "Start or stop the relay proxy"))
+        root.addWidget(make_heading("Client Control", "Start or stop the GooseRelayVPN client"))
 
         # Status card
         sc = make_card()
@@ -700,7 +720,7 @@ class ControlPage(QWidget):
         siv = QVBoxLayout(si)
         siv.setContentsMargins(0,0,0,0)
         siv.setSpacing(2)
-        self.status_main = QLabel("Proxy stopped")
+        self.status_main = QLabel("Client stopped")
         self.status_main.setStyleSheet(f"color:{TEXT_DIM}; font-size:17px; font-weight:700; background:transparent;")
         siv.addWidget(self.status_main)
         self.status_addr = QLabel("")
@@ -710,43 +730,44 @@ class ControlPage(QWidget):
         sr.addStretch()
         root.addWidget(sc)
 
+        # Binary path row
+        bin_card = make_card()
+        bin_layout = QVBoxLayout(bin_card)
+        bin_layout.setContentsMargins(20, 14, 20, 14)
+        bin_layout.setSpacing(8)
+        bin_title = QLabel("goose-client Binary")
+        bin_title.setStyleSheet(f"color:{TEXT_MAIN}; font-size:14px; font-weight:700; background:transparent;")
+        bin_layout.addWidget(bin_title)
+        bin_row = QWidget(); bin_row.setStyleSheet("background:transparent;")
+        brl2 = QHBoxLayout(bin_row); brl2.setContentsMargins(0,0,0,0); brl2.setSpacing(8)
+        self._bin_path = QLineEdit(GOOSE_CLIENT)
+        self._bin_path.setFixedHeight(38)
+        self._bin_path.setPlaceholderText("Path to goose-client binary…")
+        brl2.addWidget(self._bin_path)
+        browse = make_btn("📂 Browse", BG_CARD, BORDER, TEXT_MAIN, height=38)
+        browse.setFixedWidth(100)
+        browse.clicked.connect(self._browse_binary)
+        brl2.addWidget(browse)
+        bin_layout.addWidget(bin_row)
+        bin_hint = QLabel("Place the binary in the bin/ folder, or browse to its location.")
+        bin_hint.setStyleSheet(f"color:{TEXT_DIM}; font-size:11px; background:transparent;")
+        bin_layout.addWidget(bin_hint)
+        root.addWidget(bin_card)
+
         # Start/Stop
         br = QWidget()
         br.setStyleSheet("background:transparent;")
         brl = QHBoxLayout(br)
         brl.setContentsMargins(0,0,0,0)
         brl.setSpacing(10)
-        self.start_btn = make_btn("▶  Start Proxy", GREEN, "#16A34A", "#fff", bold=True, height=50)
+        self.start_btn = make_btn("▶  Start Client", GREEN, "#16A34A", "#fff", bold=True, height=50)
         self.start_btn.clicked.connect(self.start_proxy)
         brl.addWidget(self.start_btn)
-        self.stop_btn = make_btn("■  Stop Proxy", RED, "#B91C1C", "#fff", bold=True, height=50)
+        self.stop_btn = make_btn("■  Stop Client", RED, "#B91C1C", "#fff", bold=True, height=50)
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self.stop_proxy)
         brl.addWidget(self.stop_btn)
         root.addWidget(br)
-
-        root.addWidget(make_sep())
-
-        cert_title = QLabel("Certificate & Browser Setup")
-        cert_title.setStyleSheet(f"color:{TEXT_MAIN}; font-size:14px; font-weight:700; background:transparent;")
-        root.addWidget(cert_title)
-        cert_sub = QLabel("Install the MITM CA certificate so browsers trust the proxy HTTPS interception.")
-        cert_sub.setStyleSheet(f"color:{TEXT_DIM}; font-size:12px; background:transparent;")
-        root.addWidget(cert_sub)
-
-        cr = QWidget()
-        cr.setStyleSheet("background:transparent;")
-        crl = QHBoxLayout(cr)
-        crl.setContentsMargins(0,0,0,0)
-        crl.setSpacing(10)
-        self._cert_btn = make_btn("🔐  Install CA Certificate", ACCENT, ACCENT_DARK, "#fff", height=44)
-        self._cert_btn.clicked.connect(self._install_cert)
-        crl.addWidget(self._cert_btn)
-        rev_btn = make_btn("📂  Show ca.crt in Finder", BG_CARD, BORDER, TEXT_MAIN, height=44)
-        rev_btn.clicked.connect(self._reveal_cert)
-        crl.addWidget(rev_btn)
-        crl.addStretch()
-        root.addWidget(cr)
 
         root.addWidget(make_sep())
 
@@ -763,15 +784,19 @@ class ControlPage(QWidget):
         root.addWidget(self.ref_card)
         root.addStretch()
 
+    def _browse_binary(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Select goose-client binary", APP_DIR)
+        if path:
+            self._bin_path.setText(path)
+
     def _ref_text(self):
-        h = self.cfg.get("listen_host", "127.0.0.1")
-        p = self.cfg.get("listen_port", 8085)
-        sp = self.cfg.get("socks5_port", 8086)
-        return (f"HTTP Proxy  →  {h} : {p}\n"
-                f"HTTPS Proxy →  {h} : {p}\n"
-                f"SOCKS5      →  {h} : {sp}  (dedicated port)\n\n"
-                "macOS: System Settings → Network → (connection) → Details → Proxies\n"
-                "Firefox: Settings → search 'proxy' → Manual proxy configuration")
+        h = self.cfg.get("socks_host", "127.0.0.1")
+        p = self.cfg.get("socks_port", 1080)
+        return (f"SOCKS5 Proxy  →  {h} : {p}\n\n"
+                "Firefox: Settings → Network Settings → Manual proxy → SOCKS5\n"
+                "         ☑ Proxy DNS when using SOCKS v5\n"
+                "Chrome/Edge: use FoxyProxy or SwitchyOmega extension\n"
+                "macOS system-wide: System Settings → Network → (adapter) → Details → Proxies")
 
     def refresh_ref(self):
         self.ref_lbl.setText(self._ref_text())
@@ -779,21 +804,20 @@ class ControlPage(QWidget):
     def start_proxy(self):
         if self._worker and self._worker.isRunning():
             return
-        sid = self.cfg.get("script_id", "").strip()
-        key = self.cfg.get("auth_key", "").strip()
-        if not sid or not key:
+        key = self.cfg.get("tunnel_key", "").strip()
+        keys = self.cfg.get("script_keys", [])
+        if not key or not keys:
             QMessageBox.warning(self, "Missing Config",
-                "Please fill in and save your Deployment ID and Auth Key first.")
+                "Please fill in and save your Tunnel Key and Deployment ID(s) first.")
             return
-        core_cfg = os.path.join(CORE_DIR, "config.json")
-        with open(core_cfg, "w") as f:
-            json.dump(self.cfg, f, indent="\t")
-        self._worker = ProxyWorker(self.cfg)
+        save_config(self.cfg)
+        binary = self._bin_path.text().strip()
+        self._worker = GooseClientWorker(CLIENT_CONFIG, binary)
         self._worker.line_ready.connect(lambda ln, t: self.log_message.emit(ln, t))
         self._worker.done.connect(self._on_proc_done)
         self._worker.start()
         self._set_running(True)
-        self.log_message.emit("[App] Proxy started", "SUCCESS")
+        self.log_message.emit("[App] goose-client started", "SUCCESS")
         self._apply_system_proxy(True)
 
     def stop_proxy(self):
@@ -802,65 +826,38 @@ class ControlPage(QWidget):
             self._worker.wait(5000)
             self._worker = None
         self._set_running(False)
-        self.log_message.emit("[App] Proxy stopped.", "WARNING")
+        self.log_message.emit("[App] goose-client stopped.", "WARNING")
         self._apply_system_proxy(False)
 
     def _on_proc_done(self):
         if self._worker is not None:
             self._worker = None
             self._set_running(False)
-            self.log_message.emit("[App] Proxy process exited.", "WARNING")
+            self.log_message.emit("[App] goose-client process exited.", "WARNING")
             self._apply_system_proxy(False)
 
     def _apply_system_proxy(self, enable):
-        h  = self.cfg.get("listen_host", "127.0.0.1")
-        p  = self.cfg.get("listen_port", 8085)
-        sp = self.cfg.get("socks5_port", 8086)
-        self._proxy_thread = SystemProxyThread(enable, h, p, sp)
+        h  = self.cfg.get("socks_host", "127.0.0.1")
+        p  = self.cfg.get("socks_port", 1080)
+        self._proxy_thread = SystemProxyThread(enable, h, p, p)
         self._proxy_thread.done.connect(self._on_proxy_set)
         self._proxy_thread.start()
 
     def _on_proxy_set(self, enabled, services):
         if services:
             action = "set" if enabled else "cleared"
-            self.log_message.emit(
-                f"[App] System proxy {action} for: {services}", "INFO")
+            self.log_message.emit(f"[App] System SOCKS5 proxy {action} for: {services}", "INFO")
 
     def _set_running(self, running):
         color = GREEN if running else TEXT_DIM
-        h = self.cfg.get("listen_host", "127.0.0.1")
-        p = self.cfg.get("listen_port", 8085)
+        h = self.cfg.get("socks_host", "127.0.0.1")
+        p = self.cfg.get("socks_port", 1080)
         self.status_dot.setStyleSheet(f"color:{color}; font-size:32px; background:transparent;")
-        self.status_main.setText("Proxy running" if running else "Proxy stopped")
+        self.status_main.setText("Client running" if running else "Client stopped")
         self.status_main.setStyleSheet(f"color:{color}; font-size:17px; font-weight:700; background:transparent;")
-        self.status_addr.setText(f"Listening on {h}:{p}" if running else "")
+        self.status_addr.setText(f"SOCKS5 on {h}:{p}" if running else "")
         self.start_btn.setEnabled(not running)
         self.stop_btn.setEnabled(running)
-
-    def _install_cert(self):
-        cert_path = os.path.join(CORE_DIR, "ca", "ca.crt")
-        self.log_message.emit("[App] Installing CA certificate…", "INFO")
-        self._cert_btn.setEnabled(False)
-        self._cert_thread = CertInstallThread(cert_path)
-        self._cert_thread.result.connect(self._on_cert_done)
-        self._cert_thread.start()
-
-    def _on_cert_done(self, success, message):
-        self._cert_btn.setEnabled(True)
-        tag = "SUCCESS" if success else "ERROR"
-        self.log_message.emit(f"[App] {message}", tag)
-        if success:
-            QMessageBox.information(self, "Installed", message)
-        else:
-            QMessageBox.critical(self, "Failed", message)
-
-    def _reveal_cert(self):
-        cert_path = os.path.join(CORE_DIR, "ca", "ca.crt")
-        if os.path.exists(cert_path):
-            subprocess.run(["open", "-R", cert_path])
-        else:
-            QMessageBox.information(self, "Not Found",
-                "ca.crt not found yet.\nStart the proxy once to generate it automatically.")
 
     def is_running(self):
         return self._worker is not None and self._worker.isRunning()
@@ -956,7 +953,7 @@ class NavButton(QPushButton):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("RelayHttpVPN")
+        self.setWindowTitle("GooseRelayVPN")
         self.resize(1020, 700)
         self.setMinimumSize(860, 580)
         self.cfg = load_config()
@@ -990,9 +987,9 @@ class MainWindow(QMainWindow):
         lv.setContentsMargins(0, 0, 0, 16)
         lv.setSpacing(2)
         for text, style in [
-            ("🛡️", f"font-size:32px; background:transparent; color:{TEXT_MAIN};"),
-            ("RelayHttpVPN", f"color:{TEXT_MAIN}; font-size:15px; font-weight:700; background:transparent;"),
-            ("Apps Script Relay", f"color:{TEXT_DIM}; font-size:11px; background:transparent;"),
+            ("🪿", f"font-size:32px; background:transparent; color:{TEXT_MAIN};"),
+            ("GooseRelayVPN", f"color:{TEXT_MAIN}; font-size:15px; font-weight:700; background:transparent;"),
+            ("AES-256-GCM SOCKS5 Tunnel", f"color:{TEXT_DIM}; font-size:11px; background:transparent;"),
         ]:
             lbl = QLabel(text)
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1007,7 +1004,7 @@ class MainWindow(QMainWindow):
         nav_items = [
             ("⚙️   Configuration", 0),
             ("📋   Setup Guide",   1),
-            ("▶    Proxy Control",  2),
+            ("▶    Client Control", 2),
             ("📄   Logs",          3),
         ]
         for label, idx in nav_items:
@@ -1065,7 +1062,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         if self._control_page.is_running():
             reply = QMessageBox.question(
-                self, "Quit", "The proxy is still running. Stop it and quit?",
+                self, "Quit", "The client is still running. Stop it and quit?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             )
             if reply == QMessageBox.StandardButton.Yes:
@@ -1078,7 +1075,7 @@ class MainWindow(QMainWindow):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
-    app.setApplicationName("RelayHttpVPN")
+    app.setApplicationName("GooseRelayVPN")
     app.setStyleSheet(GLOBAL_STYLE)
     app.setFont(QFont("-apple-system", 13))
     window = MainWindow()
