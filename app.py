@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
 BIN_DIR   = os.path.join(APP_DIR, "bin")
 CONFIG    = os.path.join(APP_DIR, "relay_config.json")
-CLIENT_CONFIG = os.path.join(APP_DIR, "client_config.json")
+CLIENT_CONFIG = os.path.join(BIN_DIR, "client_config.json")
 GOOSE_CLIENT  = os.path.join(BIN_DIR, "goose-client")
 
 # ── Palette ────────────────────────────────────────────────────────────────────
@@ -125,23 +125,24 @@ DEFAULT_CONFIG = {
 }
 
 def load_config():
-    if os.path.exists(CLIENT_CONFIG):
-        try:
-            with open(CLIENT_CONFIG) as f:
-                data = json.load(f)
-            merged = DEFAULT_CONFIG.copy()
-            merged.update(data)
-            return merged
-        except Exception:
-            pass
+    # Prefer bin/client_config.json (what goose-client actually reads),
+    # fall back to relay_config.json for first-run defaults.
+    for path in (CLIENT_CONFIG, CONFIG):
+        if os.path.exists(path):
+            try:
+                with open(path) as f:
+                    data = json.load(f)
+                merged = DEFAULT_CONFIG.copy()
+                merged.update(data)
+                return merged
+            except Exception:
+                pass
     return DEFAULT_CONFIG.copy()
 
 def save_config(cfg):
-    # Write the client_config.json that goose-client reads directly
+    # Write directly to bin/client_config.json — what goose-client reads
+    os.makedirs(BIN_DIR, exist_ok=True)
     with open(CLIENT_CONFIG, "w") as f:
-        json.dump(cfg, f, indent=2)
-    # Also persist UI state to relay_config.json
-    with open(CONFIG, "w") as f:
         json.dump(cfg, f, indent=2)
 
 # ── Widget factories ───────────────────────────────────────────────────────────
