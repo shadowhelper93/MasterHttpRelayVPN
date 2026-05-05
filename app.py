@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer
-from PyQt6.QtGui import QFont, QColor, QTextCursor
+from PyQt6.QtGui import QFont, QColor, QTextCursor, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QLineEdit, QTextEdit,
@@ -22,6 +22,11 @@ from PyQt6.QtWidgets import (
 # ── Paths ──────────────────────────────────────────────────────────────────────
 APP_DIR   = os.path.dirname(os.path.abspath(__file__))
 BIN_DIR   = os.path.join(APP_DIR, "bin")
+
+def resource_path(rel_path):
+    """Resolve a data-file path for both dev and PyInstaller frozen builds."""
+    base = getattr(sys, '_MEIPASS', APP_DIR)
+    return os.path.join(base, rel_path)
 CONFIG    = os.path.join(APP_DIR, "relay_config.json")
 CLIENT_CONFIG = os.path.join(BIN_DIR, "client_config.json")
 GOOSE_CLIENT  = os.path.join(BIN_DIR, "goose-client")
@@ -963,7 +968,7 @@ class NavButton(QPushButton):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("GooseRelayVPN")
+        self.setWindowTitle("Goose Relay VPN")
         self.resize(1020, 700)
         self.setMinimumSize(860, 580)
         self.cfg = load_config()
@@ -996,15 +1001,28 @@ class MainWindow(QMainWindow):
         lv = QVBoxLayout(logo)
         lv.setContentsMargins(0, 0, 0, 16)
         lv.setSpacing(2)
-        for text, style in [
-            ("🪿", f"font-size:32px; background:transparent; color:{TEXT_MAIN};"),
-            ("GooseRelayVPN", f"color:{TEXT_MAIN}; font-size:15px; font-weight:700; background:transparent;"),
-            ("AES-256-GCM SOCKS5 Tunnel", f"color:{TEXT_DIM}; font-size:11px; background:transparent;"),
-        ]:
-            lbl = QLabel(text)
-            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            lbl.setStyleSheet(style)
-            lv.addWidget(lbl)
+        logo_img_path = resource_path("goose-full-logo-transparent.png")
+        if os.path.exists(logo_img_path):
+            px = QPixmap(logo_img_path)
+            img_lbl = QLabel()
+            img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            img_lbl.setPixmap(px.scaledToWidth(180, Qt.TransformationMode.SmoothTransformation))
+            img_lbl.setStyleSheet("background:transparent;")
+            lv.addWidget(img_lbl)
+            tagline = QLabel("AES-256-GCM SOCKS5 Tunnel")
+            tagline.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            tagline.setStyleSheet(f"color:{TEXT_DIM}; font-size:10px; background:transparent;")
+            lv.addWidget(tagline)
+        else:
+            for text, style in [
+                ("🪿", f"font-size:32px; background:transparent; color:{TEXT_MAIN};"),
+                ("Goose Relay VPN", f"color:{TEXT_MAIN}; font-size:15px; font-weight:700; background:transparent;"),
+                ("AES-256-GCM SOCKS5 Tunnel", f"color:{TEXT_DIM}; font-size:11px; background:transparent;"),
+            ]:
+                lbl = QLabel(text)
+                lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                lbl.setStyleSheet(style)
+                lv.addWidget(lbl)
         sv.addWidget(logo)
 
         self._nav_btns = []
@@ -1085,7 +1103,7 @@ class MainWindow(QMainWindow):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
-    app.setApplicationName("GooseRelayVPN")
+    app.setApplicationName("Goose Relay VPN")
     app.setStyleSheet(GLOBAL_STYLE)
     app.setFont(QFont("-apple-system", 13))
     window = MainWindow()
